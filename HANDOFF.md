@@ -71,6 +71,29 @@ whole pawn was tilted; the levelling of the scene node afterwards didn't always 
 - Rejoin with a saved run: after the run is restored, no drift.
 - Join without dying: no drift.
 
+
+# Tilted pawn after joining (v1.4.5.7-gp.5)
+
+Symptom (checked in game on gp.4): right after joining - without dying and without commands - the character "drifts"
+when turning the mouse. After `!saveloc` + `!tele` it is normal. So the tilt (pitch / roll in the pawn's own rotation) does
+not come from our teleport but appears on join / spawn (map, game or another plugin - the same happened on the bhop
+server with SharpTimer). The source itself is not found yet.
+
+## What changed (`src/ST-Events/TiltedPawns.cs`)
+- After the spawn of a living human (not bots - replay bots are never touched) the pawn's rotation (SceneNode
+  `Rotation` and `AbsRotation`) is checked **0.5 s and 2 s after the spawn**, and 0.5 s **after the first-spawn
+  placement** (map start) or **after a restored run**.
+- Pitch or roll != 0 -> Warning in the log and the pawn is levelled like `!tele` does it: `Teleport` with angles
+  `(0, eye yaw, 0)`, no position, no velocity.
+- Only at those moments, never periodically during play (a Teleport with angles also resets the view's pitch).
+- Switch: `timer_settings.json` -> `"level_tilted_pawns": true` (default on; off = no check, no fix).
+
+## What to look for in the log (log-SurfTimer)
+`Tilted pawn: <name> on <map>, found <when> - Rotation (x, y, z), AbsRotation (x, y, z), eye yaw ... - levelled to (0, yaw, 0)`
+- `<when>`: `spawn +0.5s`, `spawn +2s`, `after first-spawn placement`, `after run restore` - shows when the tilt appears.
+- No such line but the character still drifts -> the tilt isn't in the scene node rotation (look elsewhere, e.g. the view / eye angles).
+- `Tilted pawn check failed` -> the check itself threw (CSS / gamedata change).
+
 # Backlog
 - `serverfiles/game/csgo/cfg/SurfTimer/server_settings.cfg`: `mp_roundtime_deployment` and `sv_holiday_mode` are
   obsolete (CS2 prints "Unknown command") - remove them the next time the configs are touched.

@@ -56,6 +56,12 @@ public static class Config
 	/// Diagnostics: a main-thread handler (OnPlayerConnectFull, OnMapStart, OnTick) that runs longer than the
 	/// threshold is logged as a Warning (timer_settings.json: slow_handler_warning, slow_handler_threshold_ms).
 	/// </summary>
+	/// <summary>
+	/// After a spawn / the first placement a pawn left tilted (pitch / roll) by the map, game or another plugin is
+	/// logged ("tilted pawn") and levelled (TiltedPawns.cs). timer_settings.json: level_tilted_pawns.
+	/// </summary>
+	public static readonly bool LevelTiltedPawns = TimerSettings.GetBool("level_tilted_pawns", true);
+
 	public static readonly bool SlowHandlerWarning = TimerSettings.GetBool("slow_handler_warning", true);
 	public static readonly int SlowHandlerThresholdMs = Math.Max(1, TimerSettings.GetInt("slow_handler_threshold_ms", 500));
 

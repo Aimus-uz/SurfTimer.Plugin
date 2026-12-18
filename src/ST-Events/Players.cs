@@ -29,6 +29,10 @@ public partial class SurfTimer
 			if (playerList.TryGetValue(controller.UserId ?? 0, out var firstSpawn))
 				BeginFirstSpawn(firstSpawn);
 
+			// A pawn the spawn left tilted (pitch / roll) - logged and levelled (TiltedPawns.cs)
+			ScheduleTiltCheck(controller, 0.5f, "spawn +0.5s");
+			ScheduleTiltCheck(controller, 2f, "spawn +2s");
+
 			// Re-apply the hide-legs option on every spawn - the game resets the pawn's render state.
 			// Slight delay so the spawn has finished setting up the model/weapons first.
 			AddTimer(0.1f, () =>

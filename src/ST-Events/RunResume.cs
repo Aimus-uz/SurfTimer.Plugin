@@ -149,6 +149,7 @@ public partial class SurfTimer
 				if (map != null)
 					ResetToMapStart(p);
 				ReleasePlacement(p);
+				ScheduleTiltCheck(controller, 0.5f, "after first-spawn placement");
 				return;
 			}
 
@@ -159,10 +160,12 @@ public partial class SurfTimer
 				controller.PrintToChat($"{Config.PluginPrefix} {LocalizationService.LocalizerNonNull["resume_discarded", problem]}");
 				ResetToMapStart(p);
 				ReleasePlacement(p);
+				ScheduleTiltCheck(controller, 0.5f, "after first-spawn placement");
 				return;
 			}
 
 			ApplyResume(p, candidate);
+			ScheduleTiltCheck(controller, 0.5f, "after run restore");
 		}, TimerFlags.STOP_ON_MAPCHANGE);
 	}
 
