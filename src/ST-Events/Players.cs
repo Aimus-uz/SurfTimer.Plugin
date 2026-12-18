@@ -487,8 +487,9 @@ public partial class SurfTimer
 
 			if (!playerList.ContainsKey(player.UserId ?? 0))
 			{
+				// Normal: a client dropping before player_connect_full (addon download, NETWORK_DISCONNECT_LOOPSHUTDOWN)
 				if (!wasLoading)
-				_logger.LogError("OnPlayerDisconnect -> playerList does NOT contain player.UserId, this shouldn't happen. Player: {PlayerName} ({UserId})",
+				_logger.LogDebug("OnPlayerDisconnect -> playerList does not contain player.UserId (left before connect finished). Player: {PlayerName} ({UserId})",
 					player.PlayerName, player.UserId
 				);
 			}
