@@ -399,10 +399,15 @@ public partial class SurfTimer
 		StartMapDataLoad(p);
 
 		// Already spawned before the profile arrived: placed now
+		// Same as OnPlayerSpawn: placement (deferred, RunResume.cs), and the hide-legs option a moment later
 		if (controller.PawnIsAlive)
 		{
 			BeginFirstSpawn(p);
-			p.ApplySelfVisibility();
+			AddTimer(0.1f, () =>
+			{
+				if (controller.IsValid && playerList.TryGetValue(userId, out var spawned) && ReferenceEquals(spawned, p))
+					spawned.ApplySelfVisibility();
+			});
 		}
 
 		// Print join messages

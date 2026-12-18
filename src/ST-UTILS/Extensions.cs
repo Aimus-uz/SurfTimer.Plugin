@@ -77,16 +77,20 @@ unsafe static class Extensions
 	}
 
 	/// <summary>
-	/// Teleports a player with a view that may look up / down. Teleport angles rotate the whole pawn, and a
-	/// pitched pawn tilts the player's body and view model - so the pawn's own rotation is levelled again
-	/// (yaw only) right after, which leaves the camera on the given view.
+	/// Teleports a player and turns them to the view's direction - yaw only. Teleport angles rotate the whole
+	/// pawn: a pitched pawn stays tilted (the character "drifts" on mouse turns until the next respawn), and
+	/// levelling it afterwards wasn't reliable. There is no clean server-side way to set only the camera's pitch,
+	/// so the pawn gets (0, yaw, 0) and the view ends up level - the saved pitch is dropped on purpose.
 	/// </summary>
 	public static void TeleportWithView(this CBasePlayerPawn pawn, VectorT position, QAngleT view, VectorT velocity)
 	{
-		Teleport(pawn, position, new QAngleT(view.X, view.Y, 0), velocity);
+		Teleport(pawn, position, new QAngleT(0, view.Y, 0), velocity);
+		// Safety net: a pawn tilted before (older build, map teleport) is levelled - only touched when it is tilted
 		LevelPawnRotation(pawn, view.Y);
 		Server.NextFrame(() => LevelPawnRotation(pawn, view.Y));
 	}
+
+	private static bool _levelWarned;
 
 	private static void LevelPawnRotation(CBasePlayerPawn pawn, float yaw)
 	{
@@ -96,6 +100,9 @@ unsafe static class Extensions
 		var node = pawn.CBodyComponent?.SceneNode;
 		if (node == null)
 			return;
+
+		if (node.AbsRotation.X == 0 && node.AbsRotation.Z == 0 && node.Rotation.X == 0 && node.Rotation.Z == 0)
+			return; // Already level - nothing to network
 
 		node.Rotation.X = 0;
 		node.Rotation.Y = yaw;
@@ -110,9 +117,15 @@ unsafe static class Extensions
 		{
 			Utilities.SetStateChanged(pawn, "CBaseEntity", "m_CBodyComponent");
 		}
-		catch
+		catch (Exception ex)
 		{
-			// A CSS build that can't resolve the field - the server-side value is set either way
+			// A CSS build that can't resolve the field - the server-side value is set, but clients may not see it
+			if (!_levelWarned)
+			{
+				_levelWarned = true;
+				SurfTimer.ServiceProvider.GetRequiredService<ILogger<SurfTimer>>().LogWarning(ex,
+					"[TeleportWithView] Networking the levelled pawn rotation (m_CBodyComponent) failed - logged once");
+			}
 		}
 	}
 

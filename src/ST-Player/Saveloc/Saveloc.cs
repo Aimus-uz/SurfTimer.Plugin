@@ -145,7 +145,7 @@ internal sealed class Saveloc
 	/// <summary>Puts a pawn into this state (teleport, crouch, move type, gravity)</summary>
 	internal void ApplyPawn(CCSPlayerPawn pawn)
 	{
-		pawn.TeleportWithView(Position, Angles, Velocity); // Full view, pawn kept level
+		pawn.TeleportWithView(Position, Angles, Velocity); // Yaw only - pawn kept level (the view comes out horizontal)
 
 		pawn.MoveType = MoveType;
 		pawn.ActualMoveType = MoveType;

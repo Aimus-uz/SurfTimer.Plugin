@@ -29,8 +29,48 @@ Low-risk, data-only races (no game objects), left as is:
 3. `Map.LoadMapInfo` / `LoadMapRecordRuns` mutate WR dictionaries/settings from a pool thread while the tick may read them.
 4. `PlayerStats.LoadPlayerMapTimesData` fills PB objects from a pool thread.
 
-## NOT verified (no game server here - only `dotnet build` passed)
-- In-game: join (profile, rank, HUD settings), 2-3 map changes with players, database with a wrong host, leaving 1-2 s after joining.
+## Verified in game (18.12, v1.4.5.7-gp.2)
+- Player join: profile, `!rank`, panorama menus, HUD.
+- 2 map changes with a player on the server (also through RTV).
+- Reconnect for the Workshop addon download.
+
+## v1.4.5.7-gp.3
+- The false error `OnPlayerDisconnect -> playerList does NOT contain player.UserId` (client dropping before
+  player_connect_full, e.g. NETWORK_DISCONNECT_LOOPSHUTDOWN for the addon download) is now a LogDebug.
+
+## NOT verified
+- Database unreachable (wrong host in database.json): server must not crash, players can join without a profile.
+- Long run without crashes (watching for 2-3 days).
+- Leaving 1-2 s after joining (no console errors, no open session left).
 - If a retry succeeds after a partial failure, an orphan `player_sessions` row can remain (closed by the next start's stale-session cleanup).
 - Console `css_*` commands typed directly (not through chat) are not blocked while loading; they just return silently / log an error.
 - The ui_uz texts were written by hand (please check the Uzbek wording).
+
+# Teleport fix - the character "drifts" after joining (v1.4.5.7-gp.4)
+
+Symptom: after joining (a restored run on the first spawn) or after `!tele`, turning the mouse made the character / picture
+"drift" until the next death (new pawn). Cause: `TeleportWithView` teleported the pawn with the saved pitch, so the
+whole pawn was tilted; the levelling of the scene node afterwards didn't always reach the client.
+
+## What changed
+- `src/ST-UTILS/Extensions.cs`, `TeleportWithView`: the pawn is teleported with **(0, yaw, 0)** only - it never gets
+  pitch or roll. There is no reliable server-side way to set the camera pitch without tilting the pawn, so after these
+  teleports the view is **horizontal** (the saved pitch is dropped on purpose; the direction (yaw) is kept).
+- `LevelPawnRotation` stays as a safety net, but only writes when the pawn is actually tilted, and if
+  `SetStateChanged(m_CBodyComponent)` throws it logs a Warning once (it was swallowed silently before).
+- Callers checked - all go through `TeleportWithView`: `Saveloc.ApplyPawn` (`!tele`, restored run on the first spawn
+  via RunResume), `EndCommand` (`!end`), `ZoneEditor.EditorTeleport` (camera to a zone). Every other player teleport
+  passes no angles (zones, `!r`/`!s`/`!b`, noclip, spectate target, velocity changes). Replay bots are unchanged.
+- First spawn after the Watchdog fix: if the pawn is already alive when the Player is created
+  (`FinishPlayerConnect`), it now does exactly what `OnPlayerSpawn` does - `BeginFirstSpawn` (guarded, placement is
+  deferred by timers in RunResume.cs) and `ApplySelfVisibility` 0.1 s later (was immediate). Neither touches the pawn's
+  rotation. Only difference left: the player may have moved for a few seconds before the placement happens.
+
+## How to check in game
+- Look far up, `!saveloc`, run away, `!tele`, move the mouse left/right: no drift (view comes out level).
+- Rejoin with a saved run: after the run is restored, no drift.
+- Join without dying: no drift.
+
+# Backlog
+- `serverfiles/game/csgo/cfg/SurfTimer/server_settings.cfg`: `mp_roundtime_deployment` and `sv_holiday_mode` are
+  obsolete (CS2 prints "Unknown command") - remove them the next time the configs are touched.
