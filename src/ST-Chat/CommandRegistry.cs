@@ -42,6 +42,14 @@ internal static class CommandRegistry
 			logger.LogWarning("[Chat] CounterStrikeSharp's command table isn't readable - only SurfTimer's own commands are hidden from chat");
 	}
 
+	/// <summary>Whether it's one of SurfTimer's own commands (not another plugin's)</summary>
+	internal static bool IsOwn(string name)
+	{
+		if (name.Length == 0)
+			return false;
+		return _ownCommands.Contains(name.StartsWith("css_", StringComparison.OrdinalIgnoreCase) ? name : "css_" + name);
+	}
+
 	/// <summary>
 	/// Whether css_&lt;name&gt; (or &lt;name&gt; when it already starts with css_) is a registered command.
 	/// </summary>

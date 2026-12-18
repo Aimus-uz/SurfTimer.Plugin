@@ -67,6 +67,18 @@ public partial class SurfTimer
 			string name = rest.Split(' ', 2)[0];
 			if (CommandRegistry.Exists(name))
 			{
+				// Our own commands need the player's profile and the map - still loading: say so instead of failing.
+				// (Told on the silent pass - "!cmd" comes back as "/cmd".)
+				if (CommandRegistry.IsOwn(name) && (CurrentMap == null || !playerList.ContainsKey(player.UserId ?? 0)))
+				{
+					if (silent)
+					{
+						string waiting = CurrentMap == null ? "The map is loading, try again in a few seconds." : "Your profile is loading, try again in a few seconds.";
+						player.PrintToChat($"{Config.PluginPrefix} {UiText.Tr(waiting)}");
+					}
+					return silent ? HookResult.Handled : HookResult.Continue;
+				}
+
 				if (silent)
 					return HookResult.Continue;
 

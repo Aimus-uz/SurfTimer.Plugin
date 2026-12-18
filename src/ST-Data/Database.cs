@@ -36,6 +36,8 @@ internal sealed class Database : IAsyncDisposable
 			UserID = settings.User,
 			Password = settings.Password,
 			ConnectionTimeout = settings.ConnectTimeoutSeconds,
+			// A stuck query fails after this long instead of hanging (database.json: command_timeout)
+			DefaultCommandTimeout = settings.CommandTimeoutSeconds,
 			Pooling = true,
 			MaximumPoolSize = settings.MaxPoolSize,
 			// Stored dates are UTC - read them back as such
@@ -141,4 +143,4 @@ internal sealed class Database : IAsyncDisposable
 /// </summary>
 internal sealed record DatabaseSettings(
 	string Host, uint Port, string Database, string User, string Password,
-	uint ConnectTimeoutSeconds, string TablePrefix, uint MaxPoolSize);
+	uint ConnectTimeoutSeconds, string TablePrefix, uint MaxPoolSize, uint CommandTimeoutSeconds = 10);

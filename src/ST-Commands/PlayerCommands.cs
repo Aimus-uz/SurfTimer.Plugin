@@ -231,15 +231,18 @@ public partial class SurfTimer
 		if (!CurrentMap.HasZone(zoneType, stage))
 			return false;
 
-		playerList[player.UserId ?? 0].Timer.Reset();
+		if (!playerList.TryGetValue(player.UserId ?? 0, out var stagePlayer))
+			return false; // Profile still loading
+
+		stagePlayer.Timer.Reset();
 
 		if (stage > 1)
 		{
-			playerList[player.UserId ?? 0].Timer.Stage = stage;
-			playerList[player.UserId ?? 0].Timer.IsStageMode = true;
+			stagePlayer.Timer.Stage = stage;
+			stagePlayer.Timer.IsStageMode = true;
 		}
-		playerList[player.UserId ?? 0].CourseBonus = 0; // Stages are part of the map course
-		playerList[player.UserId ?? 0].StageFilters.Clear();
+		stagePlayer.CourseBonus = 0; // Stages are part of the map course
+		stagePlayer.StageFilters.Clear();
 		TeleportToZone(player, zoneType, stage, StartFilterOf(zoneType, stage));
 
 		// To-do: If you run this while you're in the start zone, endtouch for the start zone runs after you've teleported
@@ -619,8 +622,11 @@ public partial class SurfTimer
 		if (player == null)
 			return;
 
-		int pRank = playerList[player.UserId ?? 0].Stats.PB[playerList[player.UserId ?? 0].Timer.Style].Rank;
-		int tRank = CurrentMap.MapCompletions[playerList[player.UserId ?? 0].Timer.Style];
+		if (CurrentMap == null || !playerList.TryGetValue(player.UserId ?? 0, out var rankPlayer))
+			return;
+
+		int pRank = rankPlayer.Stats.PB[rankPlayer.Timer.Style].Rank;
+		int tRank = CurrentMap.MapCompletions[rankPlayer.Timer.Style];
 		player.PrintToChat($"{Config.PluginPrefix} {LocalizationService.LocalizerNonNull["rank",
 			CurrentMap.Name!, pRank, tRank]}"
 		);
@@ -638,7 +644,8 @@ public partial class SurfTimer
 	/// </summary>
 	private ReplayPlayer? FindSpectatedPoolSlot(CCSPlayerController player)
 	{
-		Player oPlayer = playerList[player.UserId ?? 0];
+		if (CurrentMap == null || !playerList.TryGetValue(player.UserId ?? 0, out var oPlayer))
+			return null;
 		foreach (var slot in CurrentMap.ReplayManager.Pool)
 		{
 			if (slot.Controller != null && oPlayer.IsSpectating(slot.Controller))

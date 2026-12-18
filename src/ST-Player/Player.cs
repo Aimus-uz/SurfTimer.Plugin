@@ -20,6 +20,9 @@ public class Player
 	// Player information
 	public PlayerProfile Profile { get; set; }
 
+	/// <summary>The PBs / saved run of this map were requested (SurfTimer.StartMapDataLoad) - once per Player</summary>
+	internal bool MapDataRequested { get; set; }
+
 	// !repeat - send the player back to the start of each stage they finish (off on join)
 	internal bool IsRepeatMode { get; set; } = false;
 

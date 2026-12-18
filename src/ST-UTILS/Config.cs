@@ -52,6 +52,13 @@ public static class Config
 	/// Needs an addon version that has the popup (z4_menu) - with an older one the player would be put in
 	/// cursor mode without a visible menu to close, so turn this off until the new addon is live.
 	/// </summary>
+	/// <summary>
+	/// Diagnostics: a main-thread handler (OnPlayerConnectFull, OnMapStart, OnTick) that runs longer than the
+	/// threshold is logged as a Warning (timer_settings.json: slow_handler_warning, slow_handler_threshold_ms).
+	/// </summary>
+	public static readonly bool SlowHandlerWarning = TimerSettings.GetBool("slow_handler_warning", true);
+	public static readonly int SlowHandlerThresholdMs = Math.Max(1, TimerSettings.GetInt("slow_handler_threshold_ms", 500));
+
 	public static bool PopupMenus { get; private set; } = TimerSettings.GetBool("popup_menus", true);
 
 	/// <summary>
@@ -342,6 +349,7 @@ public static class Config
 				throw new InvalidOperationException($"database.json: table_prefix '{prefix}' may only contain letters, digits and '_'");
 
 			uint timeout = Number("timeout", 10);
+			uint commandTimeout = Number("command_timeout", 10);
 			return new DatabaseSettings(
 				Host: String("host"),
 				Port: Number("port", 3306),
@@ -350,7 +358,8 @@ public static class Config
 				Password: String("password"),
 				ConnectTimeoutSeconds: timeout == 0 ? 10 : timeout,
 				TablePrefix: prefix,
-				MaxPoolSize: Number("max_pool_size", 20));
+				MaxPoolSize: Number("max_pool_size", 20),
+				CommandTimeoutSeconds: commandTimeout == 0 ? 10 : commandTimeout);
 		}
 	}
 }

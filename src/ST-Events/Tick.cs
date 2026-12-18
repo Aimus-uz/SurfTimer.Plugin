@@ -12,6 +12,19 @@ public partial class SurfTimer
 
 	public void OnTick()
 	{
+		long started = SlowStart();
+		try
+		{
+			TickCore();
+		}
+		finally
+		{
+			WarnIfSlow(nameof(OnTick), started);
+		}
+	}
+
+	private void TickCore()
+	{
 		if (CurrentMap == null)
 			return;
 

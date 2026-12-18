@@ -1,6 +1,11 @@
 {
 	"// GAMEPOINT": "SurfTimer menyu / HUD tarjimasi (src/ST-UTILS/UiText.cs). Kalit - inglizcha matn, {0} {1} - o'zgaruvchi qism. Yangi satrlar: dotnet run --project tools/UiStrings",
 
+	"// ---- Profil / xarita yuklanishi ----": "",
+	"Your profile is loading, try again in a few seconds.": "Profilingiz yuklanmoqda, bir necha soniyadan keyin qayta urinib ko'ring.",
+	"The map is loading, try again in a few seconds.": "Xarita yuklanmoqda, bir necha soniyadan keyin qayta urinib ko'ring.",
+	"Your profile could not be loaded - the timer is unavailable. Rejoin later.": "Profilingizni yuklab bo'lmadi - taymer ishlamaydi. Keyinroq qayta kiring.",
+
 	"// ---- Umumiy ----": "",
 	"ON": "YONIQ",
 	"OFF": "O'CHIQ",

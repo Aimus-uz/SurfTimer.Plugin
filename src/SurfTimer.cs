@@ -58,9 +58,26 @@ public partial class SurfTimer : BasePlugin
 	// server_settings.cfg was run for the first player of this map (Players.cs, OnPlayerConnectFull)
 	private bool _serverSettingsAppliedForPlayers;
 
+	// Bumped on every map start / end: a map load or profile load that finishes after the map changed is dropped
+	private int _mapGeneration;
+
 	/* ========== MAP START HOOKS ========== */
 	public void OnMapStart(string mapName)
 	{
+		long started = SlowStart();
+		try
+		{
+			OnMapStartCore(mapName);
+		}
+		finally
+		{
+			WarnIfSlow(nameof(OnMapStart), started);
+		}
+	}
+
+	private void OnMapStartCore(string mapName)
+	{
+		int generation = ++_mapGeneration;
 		// After the game mode config of the new map (see ApplyServerSettings) - twice, as its timing varies
 		_serverSettingsAppliedForPlayers = false;
 		_reloadMapOnConnect = false;
@@ -78,31 +95,71 @@ public partial class SurfTimer : BasePlugin
 		{
 			_logger.LogDebug($"[CS2 Surf] {Config.PluginName} Initializing Map object for {mapName}");
 
-			Server.NextWorldUpdateAsync(async () => // NextWorldUpdate runs even during server hibernation
+			// NextWorldUpdate runs even during server hibernation. The database is read in the background -
+			// CurrentMap stays null until the zones are there (everything checks for that, as during a map change)
+			Server.NextWorldUpdate(() =>
 			{
 				_logger.LogDebug($"[CS2 Surf] {Config.PluginName} {ModuleVersion} - loading map {mapName}");
-				var (stagesAsCheckpoints, zones) = LoadMapBootstrap(mapName);
-				CurrentMap = new Map(mapName, stagesAsCheckpoints, zones);
-				await CurrentMap.InitializeAsync();
+				_ = LoadMapAsync(mapName, generation);
 			});
+		}
+	}
+
+	private async Task LoadMapAsync(string mapName, int generation)
+	{
+		try
+		{
+			// Pool thread: nothing of the game is touched here
+			var (stagesAsCheckpoints, zones) = await Task.Run(() => LoadMapBootstrapAsync(mapName));
+
+			// Back on the main thread: the Map reads the map's entities (zones) in its constructor
+			var (map, init) = await Server.NextWorldUpdateAsync(() =>
+			{
+				long started = SlowStart();
+				if (generation != _mapGeneration)
+					return ((Map?)null, Task.CompletedTask); // The map changed again while the database was read
+
+				var created = new Map(mapName, stagesAsCheckpoints, zones);
+				CurrentMap = created;
+				// Its first part (WR tables) runs right here, the database part continues in the background
+				var task = created.InitializeAsync();
+				WarnIfSlow("OnMapStart (Map ctor)", started);
+				return (created, task);
+			});
+
+			await init;
+			if (map == null)
+				return;
+
+			Server.NextFrame(() =>
+			{
+				if (generation != _mapGeneration || !ReferenceEquals(CurrentMap, map))
+					return;
+
+				// Players who joined while the map was loading
+				foreach (var player in playerList.Values)
+					StartMapDataLoad(player);
+			});
+		}
+		catch (Exception ex)
+		{
+			_logger.LogError(ex, "[{Prefix}] Loading map {Map} failed (database unreachable?) - the timer stays limited on it",
+				Config.PluginName, mapName);
 		}
 	}
 
 	/// <summary>
 	/// What's needed before the map's zones are read: its stages_as_checkpoints setting and its stored zones
-	/// (empty = import them from the map). Loaded right away - two small queries on the main thread, as on
-	/// player connects. Without the database: stages, and zones from the map.
+	/// (empty = import them from the map). Two small queries, in the background (never wait for them on the main
+	/// thread). Without the database: stages, and zones from the map.
 	/// </summary>
-	private (bool StagesAsCheckpoints, List<ZoneDefinition> Zones) LoadMapBootstrap(string mapName)
+	private async Task<(bool StagesAsCheckpoints, List<ZoneDefinition> Zones)> LoadMapBootstrapAsync(string mapName)
 	{
 		try
 		{
-			return Task.Run(async () =>
-			{
-				string? value = await MapRepository.GetSettingByNameAsync(mapName, Map.SettingStagesAsCheckpoints);
-				var zones = await ZoneRepository.GetByMapNameAsync(mapName);
-				return (value is "1" or "true", zones);
-			}).GetAwaiter().GetResult();
+			string? value = await MapRepository.GetSettingByNameAsync(mapName, Map.SettingStagesAsCheckpoints);
+			var zones = await ZoneRepository.GetByMapNameAsync(mapName);
+			return (value is "1" or "true", zones);
 		}
 		catch (Exception ex)
 		{
@@ -113,6 +170,8 @@ public partial class SurfTimer : BasePlugin
 
 	public void OnMapEnd()
 	{
+		_mapGeneration++;
+		_profileLoading.Clear(); // Profiles still loading belong to the old map - dropped when they arrive
 		if (CurrentMap is not null)
 		{
 			_logger.LogDebug(
@@ -199,6 +258,8 @@ public partial class SurfTimer : BasePlugin
 	public override void Unload(bool hotReload)
 	{
 		SurfTimerApiImpl.Clear();
+		_geoIp?.Dispose();
+		_geoIp = null;
 		RemoveAllGhosts(); // Their beams would stay on the map otherwise
 		RemoveTeleportTriggerHook();
 
@@ -211,6 +272,7 @@ public partial class SurfTimer : BasePlugin
 	public override void Load(bool hotReload)
 	{
 		_instance = this;
+		OpenGeoIp(); // Once - every join looks its country up in it
 		LocalizationService.Init(Localizer);
 		UiText.Init(this); // GAMEPOINT: menu / HUD texts (lang/ui_*.json)
 
@@ -224,14 +286,28 @@ public partial class SurfTimer : BasePlugin
 		// === Database: connect, create / upgrade the schema, clean up after a crash ===
 		try
 		{
-			DB = new Database(Config.MySql.GetSettings());
-			Task.Run(async () =>
+			var dbSettings = Config.MySql.GetSettings();
+			DB = new Database(dbSettings);
+			// Migrations can take long on big tables - their own, generous command timeout
+			var migrationDb = new Database(dbSettings with { CommandTimeoutSeconds = 300 });
+			var setup = Task.Run(async () =>
 			{
-				await MigrationRunner.RunAsync(DB, _logger);
+				try
+				{
+					await MigrationRunner.RunAsync(migrationDb, _logger);
+				}
+				finally
+				{
+					await migrationDb.DisposeAsync();
+				}
 				int closed = await PlayerRepository.CloseStaleSessionsAsync();
 				if (closed > 0)
 					_logger.LogInformation("[{Prefix}] Closed {Count} player session(s) left open by a crash", Config.PluginName, closed);
-			}).GetAwaiter().GetResult();
+			});
+			// Plugin load only (not a game tick) - but never wait forever
+			if (!setup.Wait(TimeSpan.FromSeconds(120)))
+				throw new TimeoutException("the database setup took longer than 120 s");
+			setup.GetAwaiter().GetResult();
 
 			_logger.LogInformation("[{Prefix}] Database ready (table prefix '{TablePrefix}').", Config.PluginName, DB.TablePrefix);
 		}

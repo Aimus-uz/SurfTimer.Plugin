@@ -162,48 +162,219 @@ public partial class SurfTimer
 		return HookResult.Continue;
 	}
 
+	// Players whose profile is being read from the database (UserId -> token). They aren't in playerList yet.
+	private readonly System.Collections.Concurrent.ConcurrentDictionary<int, int> _profileLoading = new();
+	private int _profileLoadToken;
+	private const int ProfileLoadAttempts = 3;
+	private const int ProfileLoadRetrySeconds = 5;
+
+	private DatabaseReader? _geoIp;
+
+	/// <summary>The GeoIP database is opened once at plugin load and reused (a missing file only costs the country)</summary>
+	private void OpenGeoIp()
+	{
+		try
+		{
+			_geoIp = new DatabaseReader(Config.PluginPath + "data/GeoIP/GeoLite2-Country.mmdb");
+		}
+		catch (Exception ex)
+		{
+			_geoIp = null;
+			_logger.LogWarning(ex, "[{Prefix}] GeoIP database couldn't be opened - countries stay unknown", Config.PluginName);
+		}
+	}
+
+	private string LookupCountry(string? ipAddress)
+	{
+		if (string.IsNullOrEmpty(ipAddress))
+			return "XX";
+		if (Extensions.IsPrivateIP(ipAddress))
+			return "LL"; // Local network
+
+		try
+		{
+			return _geoIp != null && _geoIp.TryCountry(ipAddress, out var response) && response != null
+				? response.Country.IsoCode ?? "XX"
+				: "XX";
+		}
+		catch (Exception ex)
+		{
+			_logger.LogDebug(ex, "[{Prefix}] GeoIP lookup failed", Config.PluginName);
+			return "XX";
+		}
+	}
+
 	[GameEventHandler]
 	public HookResult OnPlayerConnectFull(EventPlayerConnectFull @event, GameEventInfo info)
 	{
-		var player = @event.Userid;
-
-		string name = player!.PlayerName;
-		string country;
-
-		// GeoIP
-		// Check if the IP is private before attempting GeoIP lookup
-		string ipAddress = player.IpAddress!.Split(":")[0];
-		if (!Extensions.IsPrivateIP(ipAddress))
+		long started = SlowStart();
+		try
 		{
-			DatabaseReader geoipDB = new(Config.PluginPath + "data/GeoIP/GeoLite2-Country.mmdb");
-			country = geoipDB.Country(ipAddress).Country.IsoCode ?? "XX";
-			geoipDB.Dispose();
+			BeginPlayerConnect(@event.Userid);
 		}
-		else
+		catch (Exception ex)
 		{
-			country = "LL";  // Handle local IP appropriately
+			_logger.LogError(ex, "[{Prefix}] OnPlayerConnectFull failed", Config.PluginName);
 		}
+		finally
+		{
+			WarnIfSlow(nameof(OnPlayerConnectFull), started);
+		}
+		return HookResult.Continue;
+	}
+
+	/// <summary>
+	/// Main thread: reads what's needed from the controller, then the profile is loaded in the background. The
+	/// Player is created (FinishPlayerConnect) when it's there - until then the player isn't in playerList.
+	/// </summary>
+	private void BeginPlayerConnect(CCSPlayerController? controller)
+	{
+		// Bots have no profile (they never need one)
+		if (controller == null || !controller.IsValid || controller.IsBot)
+			return;
 
 		if (DB == null)
 		{
 			_logger.LogCritical("OnPlayerConnect -> DB object is null, this shouldn't happen.");
-			Exception ex = new("CS2 Surf ERROR >> OnPlayerConnect -> DB object is null, this shouldn't happen.");
-			throw ex;
+			return;
 		}
 
+		int userId = controller.UserId ?? 0;
+		ulong steamId = controller.SteamID;
+		string name = controller.PlayerName;
+		string country = LookupCountry(controller.IpAddress?.Split(':')[0]);
 		int? mapId = CurrentMap != null && CurrentMap.ID > 0 ? CurrentMap.ID : null;
-		ulong steamId = player.SteamID;
-		var profile = Task.Run(() => PlayerProfile.CreateAsync(steamId, name, country, mapId)).GetAwaiter().GetResult();
-		var movement = new CCSPlayer_MovementServices(player.PlayerPawn.Value!.MovementServices!.Handle);
+		int token = Interlocked.Increment(ref _profileLoadToken);
+		_profileLoading[userId] = token;
+
+		_ = LoadProfileAsync(controller, userId, token, steamId, name, country, mapId);
+	}
+
+	private async Task LoadProfileAsync(CCSPlayerController controller, int userId, int token, ulong steamId, string name, string country, int? mapId)
+	{
+		PlayerProfile? profile = null;
+		try
+		{
+			for (int attempt = 1; ; attempt++)
+			{
+				try
+				{
+					profile = await Task.Run(() => PlayerProfile.CreateAsync(steamId, name, country, mapId));
+					break;
+				}
+				catch (Exception ex) when (attempt < ProfileLoadAttempts)
+				{
+					_logger.LogWarning("[{Prefix}] Loading the profile of {Name} failed (attempt {Attempt}/{Max}): {Error}",
+						Config.PluginName, name, attempt, ProfileLoadAttempts, ex.Message);
+					await Task.Delay(TimeSpan.FromSeconds(ProfileLoadRetrySeconds));
+					if (!IsProfileLoading(userId, token))
+						return; // Left meanwhile - nothing was opened (the failed attempts opened no session we know of)
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			_logger.LogError(ex, "[{Prefix}] Loading the profile of {Name} ({SteamId}) failed - no profile for this connection (is the database reachable?)",
+				Config.PluginName, name, steamId);
+		}
+
+		Server.NextFrame(() =>
+		{
+			try
+			{
+				FinishPlayerConnect(controller, userId, token, steamId, name, profile, 0);
+			}
+			catch (Exception ex)
+			{
+				_logger.LogError(ex, "[{Prefix}] Finishing the connect of {Name} failed", Config.PluginName, name);
+				ReleaseProfileLoading(userId, token);
+			}
+		});
+	}
+
+	private bool IsProfileLoading(int userId, int token) => _profileLoading.TryGetValue(userId, out int current) && current == token;
+
+	private void ReleaseProfileLoading(int userId, int token) =>
+		((ICollection<KeyValuePair<int, int>>)_profileLoading).Remove(new KeyValuePair<int, int>(userId, token));
+
+	/// <summary>The player left (or the map changed) before the profile arrived - its session is closed again</summary>
+	private void CloseOrphanSession(PlayerProfile? profile)
+	{
+		if (profile == null || profile.SessionId <= 0)
+			return;
+
+		long sessionId = profile.SessionId;
+		profile.SessionId = 0;
+		_ = Task.Run(async () =>
+		{
+			try
+			{
+				await PlayerRepository.CloseSessionAsync(sessionId);
+			}
+			catch (Exception ex)
+			{
+				_logger.LogError(ex, "[{Prefix}] Closing session {Session} failed", Config.PluginName, sessionId);
+			}
+		});
+	}
+
+	/// <summary>Main thread: the profile is there - creates the Player if the player is still on the server</summary>
+	private void FinishPlayerConnect(CCSPlayerController controller, int userId, int token, ulong steamId, string name, PlayerProfile? profile, int attempt)
+	{
+		long started = SlowStart();
+
+		// Still the same connection? (left, map changed, or the slot got another player)
+		if (!IsProfileLoading(userId, token) || !controller.IsValid || controller.UserId != userId || controller.SteamID != steamId)
+		{
+			ReleaseProfileLoading(userId, token);
+			CloseOrphanSession(profile);
+			return;
+		}
+
+		if (profile == null)
+		{
+			ReleaseProfileLoading(userId, token);
+			controller.PrintToChat($"{Config.PluginPrefix} {UiText.Tr("Your profile could not be loaded - the timer is unavailable. Rejoin later.")}");
+			return;
+		}
+
+		// The Player needs the map (its zones / courses) and the pawn's movement services - wait for them briefly
+		var movementServices = controller.PlayerPawn.Value?.MovementServices;
+		if (CurrentMap == null || movementServices == null)
+		{
+			if (attempt >= 120)
+			{
+				_logger.LogWarning("[{Prefix}] {Name}: no map / pawn after 2 minutes - the connect is dropped", Config.PluginName, name);
+				ReleaseProfileLoading(userId, token);
+				CloseOrphanSession(profile);
+				return;
+			}
+			AddTimer(1f, () =>
+			{
+				try
+				{
+					FinishPlayerConnect(controller, userId, token, steamId, name, profile, attempt + 1);
+				}
+				catch (Exception ex)
+				{
+					_logger.LogError(ex, "[{Prefix}] Finishing the connect of {Name} failed", Config.PluginName, name);
+					ReleaseProfileLoading(userId, token);
+				}
+			});
+			return;
+		}
+
+		ReleaseProfileLoading(userId, token);
+		var movement = new CCSPlayer_MovementServices(movementServices.Handle);
 
 		// Options (legs, hiding, chat, HUD) come from the profile's stored settings
-		var p = new Player(player, movement, profile);
+		var p = new Player(controller, movement, profile);
 
 		// No lock - we use thread-safe method AddOrUpdate
-		playerList.AddOrUpdate(player.UserId ?? 0, p, (_, _) => p);
+		playerList.AddOrUpdate(userId, p, (_, _) => p);
 
 		// First player on this map: the game mode config may have run after our map start apply
-		if (!player.IsBot && !_serverSettingsAppliedForPlayers)
+		if (!_serverSettingsAppliedForPlayers)
 		{
 			_serverSettingsAppliedForPlayers = true;
 			ApplyServerSettings("first player joined");
@@ -214,7 +385,7 @@ public partial class SurfTimer
 
 		// The joining client only shows the HUD if the entity spawns while it's in game - re-create it
 		// once its HUD has loaded (debounced, so several joins at once re-create it only once)
-		if (Config.CustomHudEnabled && !player.IsBot && !_customHudRecreatePending)
+		if (Config.CustomHudEnabled && !_customHudRecreatePending)
 		{
 			_customHudRecreatePending = true;
 			AddTimer(1.0f, () =>
@@ -224,35 +395,49 @@ public partial class SurfTimer
 			});
 		}
 
-		_ = p.Stats.LoadPlayerMapTimesData(p);
+		// PBs and the saved run of this map (background) - or when the map is ready (LoadMapAsync)
+		StartMapDataLoad(p);
 
-		if (!player.IsBot)
+		// Already spawned before the profile arrived: placed now
+		if (controller.PawnIsAlive)
 		{
-			// The saved run of this map, read in the background - restored on the first spawn (RunResume.cs)
-			if (CurrentMap != null && CurrentMap.ID > 0)
-				PlayerStateService.BeginLoad(p);
-
-			// Already spawned before this event: placed now
-			Server.NextFrame(() =>
-			{
-				if (player.IsValid && player.PawnIsAlive)
-					BeginFirstSpawn(p);
-			});
+			BeginFirstSpawn(p);
+			p.ApplySelfVisibility();
 		}
 
-		// Go back to the Main Thread for chat message
-		Server.NextFrame(() =>
-		{
-			// Print join messages
-			ChatAnnounce.Send(ChatAnnounce.Kind.Connect, null, $"{Config.PluginPrefix} {LocalizationService.LocalizerNonNull["player_connected",
-				name, country]}");
-			_logger.LogTrace("[{Prefix}] {PlayerName} has connected from {Country}.",
-				Config.PluginName, name, playerList[player.UserId ?? 0].Profile.Country
-			);
-		});
-		return HookResult.Continue;
+		// Print join messages
+		ChatAnnounce.Send(ChatAnnounce.Kind.Connect, null, $"{Config.PluginPrefix} {LocalizationService.LocalizerNonNull["player_connected",
+			name, profile.Country]}");
+		_logger.LogTrace("[{Prefix}] {PlayerName} has connected from {Country}.", Config.PluginName, name, profile.Country);
+
+		WarnIfSlow("OnPlayerConnectFull (finish)", started);
 	}
 
+	/// <summary>
+	/// The player's PBs on this map and their saved run, read in the background - once, as soon as the map
+	/// (its id) is known. The saved run is restored on the first spawn (RunResume.cs).
+	/// </summary>
+	private void StartMapDataLoad(Player p)
+	{
+		var map = CurrentMap;
+		if (p.MapDataRequested || map == null || map.ID <= 0)
+			return;
+		p.MapDataRequested = true;
+
+		_ = Task.Run(async () =>
+		{
+			try
+			{
+				await p.Stats.LoadPlayerMapTimesData(p);
+			}
+			catch (Exception ex)
+			{
+				_logger.LogError(ex, "[{Prefix}] Loading the PBs of {Name} failed", Config.PluginName, p.Profile.Name);
+			}
+		});
+
+		PlayerStateService.BeginLoad(p);
+	}
 	[GameEventHandler] // Player Disconnect Event
 	public HookResult OnPlayerDisconnect(EventPlayerDisconnect @event, GameEventInfo info)
 	{
@@ -265,6 +450,9 @@ public partial class SurfTimer
 			);
 			return HookResult.Continue;
 		}
+
+		// Left before the profile arrived: the loader notices and closes the session it opened
+		bool wasLoading = _profileLoading.TryRemove(player.UserId ?? 0, out _);
 
 		// No map during a map change (players are disconnected after the old map is cleaned up)
 		var pool = CurrentMap?.ReplayManager.Pool;
@@ -299,6 +487,7 @@ public partial class SurfTimer
 
 			if (!playerList.ContainsKey(player.UserId ?? 0))
 			{
+				if (!wasLoading)
 				_logger.LogError("OnPlayerDisconnect -> playerList does NOT contain player.UserId, this shouldn't happen. Player: {PlayerName} ({UserId})",
 					player.PlayerName, player.UserId
 				);
